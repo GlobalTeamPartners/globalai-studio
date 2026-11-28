@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>GlobalAI Studio — AI Конвейеры, Фото/Видео/Звук, BYOK и Реферальная Экосистема</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><text x='50%' y='68%' text-anchor='middle' fill='white' font-size='18' font-family='sans-serif' font-weight='bold'>G</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-void: #070a10;
+      --bg-panel: #0e131e;
+      --bg-card: #151c2c;
+      --bg-input: #0a0e17;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-focus: rgba(56, 189, 248, 0.6);
+      --accent-blue: #2563eb;
+      --accent-cyan: #06b6d4;
+      --accent-emerald: #10b981;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --r-lg: 16px;
+      --r-md: 12px;
+      --r-sm: 8px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-void);
+      color: var(--text-main);
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background:
+        radial-gradient(55% 40% at 15% 0%, rgba(37, 99, 235, 0.16), transparent 70%),
+        radial-gradient(45% 40% at 90% 8%, rgba(6, 182, 212, 0.12), transparent 70%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .shell {
+      position: relative;
+      z-index: 1;
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px 18px 40px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: rgba(14, 19, 30, 0.9);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      margin-bottom: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent-blue), var(--accent-cyan));
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 20px;
+      color: #fff;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    .brand p { margin: 0; font-size: 12px; color: var(--text-muted); }
+
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      min-height: 44px;
+      padding: 9px 15px;
+      border-radius: var(--r-md);
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.25), rgba(6, 182, 212, 0.16));
+      border-color: var(--border-focus);
+      color: var(--text-main);
+    }
+
+    .top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-main);
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .pill.ok { border-color: rgba(16, 185, 129, 0.5); }
+
+    .view { display: none; }
+    .view.active { display: block; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: 16px;
+    }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      padding: 18px;
+      min-width: 0;
+    }
+    .panel h2 { margin: 0 0 6px; font-size: 18px; font-weight: 700; }
+    .sub { margin: 0 0 14px; font-size: 13px; color: var(--text-muted); }
+
+    .studio-btn, .model-card {
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      color: var(--text-main);
+      cursor: pointer;
+      border-radius: var(--r-md);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 10px 12px;
+      margin-bottom: 8px;
+    }
+    .studio-btn { min-height: 44px; font-size: 14px; font-weight: 600; color: var(--text-muted); background: transparent; border-color: transparent; }
+    .studio-btn.active, .model-card.active {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.22), rgba(6, 182, 212, 0.14));
+      border-color: var(--accent-cyan);
+      color: var(--text-main);
+    }
+    .mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--accent-cyan); }
+
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    textarea, select, input[type="text"], input[type="email"], input[type="password"] {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 11px 13px;
+      color: var(--text-main);
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+      margin-bottom: 12px;
+    }
+    textarea:focus, input:focus, select:focus { border-color: var(--accent-cyan); }
+    textarea { min-height: 110px; resize: vertical; }
+
+    .btn-primary {
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 18px;
+      border: none;
+      border-radius: var(--r-md);
+      background: linear-gradient(135deg, var(--accent-blue), var(--accent-cyan));
+      color: #fff;
+      font: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-secondary {
+      min-height: 42px;
+      padding: 8px 14px;
+      border-radius: var(--r-sm);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .preset-chip {
+      padding: 7px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-main);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .stage {
+      min-height: 290px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
+    }
+    .stage img, .stage video { max-width: 100%; max-height: 400px; border-radius: var(--r-sm); }
+    .stage audio { width: 100%; }
+    .text-out {
+      width: 100%;
+      text-align: left;
+      white-space: pre-wrap;
+      font-size: 14px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--text-muted); font-weight: 600; }
+
+    .notice {
+      padding: 12px 14px;
+      border-radius: var(--r-md);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.08);
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .notice.warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.09);
+    }
+
+    @media (max-width: 960px) {
+      .grid-2, .workbench { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">G</div>
+        <div>
+          <h1>GlobalAI Studio</h1>
+          <p>Мультимодельная AI-студия (Фото · Видео · Звук · Агенты · PDF) с BYOK и реферальной экономикой</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="userBadge" class="pill">Гость (Демо-режим)</span>
+        <span id="creditsBadge" class="pill ok">Баланс: —</span>
+        <a id="tgLink" class="pill" href="https://t.me/unitybusinessbot" target="_blank" rel="noopener">Telegram @unitybusinessbot</a>
+      </div>
+    </header>
+
+    <nav class="nav-tabs">
+      <button type="button" class="tab-btn active" data-tab="studioView">Студия (5 AI Модулей)</button>
+      <button type="button" class="tab-btn" data-tab="pipelineView">Конвейеры 1-клик</button>
+      <button type="button" class="tab-btn" data-tab="authRefView">Google Вход, BYOK и Рефералы</button>
+      <button type="button" class="tab-btn" data-tab="salesView">Рынок и План Продаж 2026</button>
+    </nav>
+
+    <!-- 1. STUDIO VIEW -->
+    <section id="studioView" class="view active">
+      <div class="grid-2">
+        <aside class="panel">
+          <div style="font-size:13px;font-weight:700;color:var(--text-muted);margin-bottom:8px;">Направления GlobalAI</div>
+          <div id="studioList"></div>
+          <div style="font-size:13px;font-weight:700;color:var(--text-muted);margin:14px 0 8px;">Выбранная модель</div>
+          <div id="modelList"></div>
+        </aside>
+
+        <div style="display:flex;flex-direction:column;gap:16px;min-width:0;">
+          <div class="workbench">
+            <div class="panel">
+              <h2 id="stTitle">Фото &amp; 4x Апскейл</h2>
+              <p class="sub" id="stSub">Генерация визуалов, апскейл 4x HD и редактирование без смены лица.</p>
+              <div class="presets" id="presetBar"></div>
+
+              <label for="promptInput">Промпт / Текст для озвучки / Задача</label>
+              <textarea id="promptInput" placeholder="Опишите визуал, музыку, текст диктора или тему документа..."></textarea>
+
+              <label for="voiceSelect">Голос TTS (для аудио-студии)</label>
+              <select id="voiceSelect">
+                <option value="Kore">Kore — уверенный нейтральный</option>
+                <option value="Aoede">Aoede — мягкий женский</option>
+                <option value="Puck">Puck — динамичный Reels</option>
+                <option value="Charon">Charon — глубокий дикторский</option>
+              </select>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
+                <span id="uploadLabel" style="font-size:13px;color:var(--text-muted);">Фото для Edit / 4x Апскейла (опц.)</span>
+                <input type="file" id="imgUpload" accept="image/*" style="display:none" />
+                <button type="button" class="btn-secondary" id="pickImgBtn">Загрузить фото</button>
+              </div>
+
+              <button type="button" class="btn-primary" id="generateBtn">Запустить GlobalAI</button>
+            </div>
+
+            <div class="panel">
+              <h2>Результат</h2>
+              <p class="sub">Изображения, WAV-треки, озвучка, сценарии Reels и PDF-документы.</p>
+              <div class="stage" id="outputStage">
+                <span style="color:var(--text-muted);font-size:14px;">Выберите модель или шаблон и нажмите «Запустить GlobalAI».</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>Последние генерации</h2>
+            <div class="cards-grid" id="historyGrid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. PIPELINE VIEW -->
+    <section id="pipelineView" class="view">
+      <div class="panel" style="max-width:920px;">
+        <h2>Многошаговые AI-конвейеры (Преимущество перед Syntx.ai)</h2>
+        <p class="sub">В отличие от одиночных промптов, конвейер GlobalAI за 1 запуск создаёт сразу пакет: сценарий Reels 15с + оффер + обложку + оригинальный саундтрек WAV.</p>
+        <label for="pipeTopic">Ниша, продукт или оффер для запуска</label>
+        <input type="text" id="pipeTopic" placeholder="Например: Закрытый женский клуб Трансформация 30-50 или B2B AI-автоматизация" />
+        <button type="button" class="btn-primary" id="runPipeBtn">Запустить конвейер «Reels + Обложка + Музыка»</button>
+        <div class="stage" id="pipeStage" style="margin-top:16px;">
+          <span style="color:var(--text-muted);">Результат цепочки появится здесь.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. AUTH + BYOK + REFERRALS -->
+    <section id="authRefView" class="view">
+      <div class="cards-grid" style="grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));">
+        <div class="panel">
+          <h2>Вход / Регистрация по Google Почте</h2>
+          <p class="sub">Создайте аккаунт через Gmail / Google Email, активируйте реферальный бонус (+150 cr по приглашению) и получите личную ссылку.</p>
+
+          <div class="notice warn" id="googleTruthBox"></div>
+
+          <div id="gisButtonWrap" style="margin-bottom:12px;"></div>
+          <label for="authEmail">Google Email (Gmail / Workspace)</label>
+          <input type="email" id="authEmail" placeholder="example@gmail.com" />
+          <label for="authName">Имя</label>
+          <input type="text" id="authName" placeholder="Ваше имя" />
+          <label for="authRef">Реферальный код приглашения (если есть)</label>
+          <input type="text" id="authRef" placeholder="GLB-XXXXXX" />
+          <button type="button" class="btn-primary" id="registerBtn">Войти / Зарегистрироваться с Google Почтой</button>
+        </div>
+
+        <div class="panel">
+          <h2>BYOK (Личный ключ Google AI Studio) &amp; Рефералы</h2>
+          <p class="sub">Подключите свой ключ Google AI Studio (<span class="mono">aistudio.google.com/apikey</span>), чтобы запускать генерации на своей бесплатной квоте Google (0 кредитов списания).</p>
+
+          <div class="notice" id="refDashboardBox">Войдите через Google Email слева, чтобы получить персональную реферальную ссылку <b>?ref=...</b> и статистику приглашённых.</div>
+
+          <label for="byokInput">Мой личный Gemini API ключ (BYOK — опционально)</label>
+          <input type="password" id="byokInput" placeholder="AIza..." />
+          <button type="button" class="btn-secondary" id="saveByokBtn" style="width:100%;">Привязать BYOK ключ (0 cr режим)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. MARKET & SALES PLAN -->
+    <section id="salesView" class="view">
+      <div class="panel" style="margin-bottom:16px;">
+        <h2>Сравнение рынка 2026: почему GlobalAI обходит Syntx.ai, Krea и Higgsfield</h2>
+        <p class="sub" id="salesPos"></p>
+        <div style="overflow-x:auto;">
+          <table id="compTable"></table>
+        </div>
+      </div>
+
+      <div class="cards-grid" style="margin-bottom:16px;" id="tiersGrid"></div>
+
+      <div class="panel">
+        <h2>90-дневный план запуска продаж и Google-партнёрств</h2>
+        <div id="gtmList" style="font-size:14px;line-height:1.7;"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const apiBase = window.location.origin;
+      let token = localStorage.getItem("globalai_jwt") || "";
+      let catalog = null;
+      let activeStudio = "images";
+      let activeModel = "nano-banana-pro";
+      let uploadedB64 = "";
+
+      const qsRef = new URLSearchParams(window.location.search).get("ref");
+      if (qsRef) localStorage.setItem("globalai_pending_ref", qsRef.trim().toUpperCase());
+      const savedRef = localStorage.getItem("globalai_pending_ref") || "";
+      document.getElementById("authRef").value = savedRef;
+
+      function esc(v) {
+        return String(v || "").replace(/[&<>"']/g, s => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[s]));
+      }
+
+      document.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.onclick = () => {
+          document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+          document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById(btn.dataset.tab).classList.add("active");
+        };
+      });
+
+      function authHeaders() {
+        const h = { "Content-Type": "application/json" };
+        if (token) h["Authorization"] = `Bearer ${token}`;
+        return h;
+      }
+
+      function renderUser(u) {
+        const ub = document.getElementById("userBadge");
+        const cb = document.getElementById("creditsBadge");
+        const rbox = document.getElementById("refDashboardBox");
+        if (!u) {
+          ub.textContent = "Гость (Демо)";
+          cb.textContent = "Демо-режим";
+          return;
+        }
+        ub.textContent = `${u.email}${u.has_byok_key ? " [BYOK]" : ""}`;
+        cb.textContent = `Баланс: ${u.credits_balance} cr`;
+        const refUrl = `${window.location.origin}/?ref=${encodeURIComponent(u.ref_code)}`;
+        rbox.innerHTML = `
+          <div><b>Ваш код:</b> <span class="mono">${esc(u.ref_code)}</span> | <b>Заработано с рефералов:</b> ${u.credits_earned_ref} cr</div>
+          <div style="margin-top:6px;"><b>Реферальная ссылка:</b><br><span class="mono" style="word-break:break-all;">${esc(refUrl)}</span></div>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" id="copyRefBtn">Скопировать ссылку (+150/+30 cr)</button>
+          </div>
+          <div style="margin-top:6px;font-size:12px;color:var(--text-muted);">Приглашённый получает +150 cr при регистрации через Google Email; вы получаете +30 cr после его 1-й генерации и 15% доли при оплате.</div>
+        `;
+        const cbtn = document.getElementById("copyRefBtn");
+        if (cbtn) cbtn.onclick = () => { navigator.clipboard.writeText(refUrl); cbtn.textContent = "Скопировано!"; };
+      }
+
+      function renderStudio() {
+        const sl = document.getElementById("studioList");
+        const ml = document.getElementById("modelList");
+        const pb = document.getElementById("presetBar");
+        if (!catalog) return;
+        sl.innerHTML = "";
+        catalog.studios.forEach(s => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "studio-btn" + (s.id === activeStudio ? " active" : "");
+          b.textContent = `${s.icon}  ${s.title}`;
+          b.onclick = () => {
+            activeStudio = s.id;
+            const fm = catalog.models.find(m => m.studio === activeStudio);
+            if (fm) activeModel = fm.id;
+            renderStudio();
+          };
+          sl.appendChild(b);
+        });
+        ml.innerHTML = "";
+        const ms = catalog.models.filter(m => m.studio === activeStudio);
+        if (!ms.some(m => m.id === activeModel) && ms[0]) activeModel = ms[0].id;
+        ms.forEach(m => {
+          const c = document.createElement("button");
+          c.type = "button";
+          c.className = "model-card" + (m.id === activeModel ? " active" : "");
+          c.innerHTML = `
+            <div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px;">
+              <span>${esc(m.name)}</span><span>${m.credits_cost} cr</span>
+            </div>
+            <div class="mono">${esc(m.badge)}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${esc(m.desc)}</div>
+          `;
+          c.onclick = () => { activeModel = m.id; renderStudio(); };
+          ml.appendChild(c);
+        });
+        pb.innerHTML = "";
+        catalog.presets.forEach(p => {
+          const ch = document.createElement("button");
+          ch.type = "button";
+          ch.className = "preset-chip";
+          ch.textContent = p.title;
+          ch.onclick = () => {
+            activeStudio = p.studio;
+            activeModel = p.model;
+            document.getElementById("promptInput").value = p.prompt;
+            renderStudio();
+          };
+          pb.appendChild(ch);
+        });
+      }
+
+      function renderSalesPlan() {
+        const sp = catalog && catalog.sales_plan;
+        if (!sp) return;
+        document.getElementById("salesPos").textContent = sp.positioning;
+        document.getElementById("compTable").innerHTML = `
+          <tr><th>Платформа</th><th>Тарифы</th><th>Сильные стороны</th><th>Чем GlobalAI лучше</th></tr>
+          ${sp.competitors.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.pricing)}</td><td>${esc(c.strength)}</td><td>${esc(c.gap)}</td></tr>`).join("")}
+        `;
+        document.getElementById("tiersGrid").innerHTML = sp.tiers.map(t => `
+          <div class="panel">
+            <h2 style="font-size:16px;">${esc(t.name)}</h2>
+            <div style="font-size:24px;font-weight:800;color:var(--accent-cyan);margin:6px 0;">$${t.price_usd}/мес</div>
+            <div style="font-size:13px;font-weight:600;">${esc(t.credits)}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">${esc(t.margin_note)}</div>
+          </div>
+        `).join("");
+        const gt = sp.google_programs_truth;
+        document.getElementById("googleTruthBox").innerHTML = `
+          <b>Как работает монетизация и Google Почта:</b> ${esc(gt.important_fact)}<br><br>
+          ${gt.working_google_mechanisms.map(x => `<div>• ${esc(x)}</div>`).join("")}
+        `;
+        document.getElementById("gtmList").innerHTML = `
+          ${sp.gtm_90_days.map(g => `<div style="margin-bottom:8px;">• ${esc(g)}</div>`).join("")}
+          <div style="margin-top:12px;color:var(--text-muted);"><b>Докупка пакетов кредитов (Top-Ups):</b> ${sp.topups.map(p => `${esc(p.pack)} ($${p.price_usd} = ${p.credits} cr)`).join(" · ")}</div>
+        `;
+      }
+
+      function renderHistory() {
+        const grid = document.getElementById("historyGrid");
+        const items = (catalog && catalog.history) || [];
+        if (!items.length) {
+          grid.innerHTML = '<div style="font-size:13px;color:var(--text-muted);">История пока пуста — запустите первую генерацию.</div>';
+          return;
+        }
+        grid.innerHTML = items.slice(0, 8).map(h => `
+          <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:10px;">
+            <div class="mono">${esc(h.studio)} · ${esc(h.model_id)}</div>
+            <div style="font-size:13px;margin:4px 0;">${esc(h.prompt)}</div>
+            ${h.file_url ? `<a href="${esc(h.file_url)}" target="_blank" style="color:var(--accent-cyan);font-size:12px;">Скачать: ${esc(h.file_name)}</a>` : ""}
+          </div>
+        `).join("");
+      }
+
+      async function refreshCatalog() {
+        const resp = await fetch(`${apiBase}/api/globalai/catalog`, { headers: authHeaders() });
+        catalog = await resp.json();
+        if (catalog.telegram_bot) document.getElementById("tgLink").href = catalog.telegram_bot;
+        renderUser(catalog.user);
+        renderStudio();
+        renderHistory();
+        renderSalesPlan();
+        if (catalog.google_client_id && !window._gisLoaded) {
+          window._gisLoaded = true;
+          const sc = document.createElement("script");
+          sc.src = "https://accounts.google.com/gsi/client";
+          sc.onload = () => {
+            if (window.google && google.accounts) {
+              google.accounts.id.initialize({
+                client_id: catalog.google_client_id,
+                callback: async res => {
+                  const r = await fetch(`${apiBase}/api/auth/google-token`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id_token: res.credential, referral_code: document.getElementById("authRef").value }),
+                  });
+                  const d = await r.json();
+                  if (d.token) { token = d.token; localStorage.setItem("globalai_jwt", token); await refreshCatalog(); }
+                },
+              });
+              google.accounts.id.renderButton(document.getElementById("gisButtonWrap"), { theme: "filled_black", size: "large" });
+            }
+          };
+          document.head.appendChild(sc);
+        }
+      }
+
+      document.getElementById("pickImgBtn").onclick = () => document.getElementById("imgUpload").click();
+      document.getElementById("imgUpload").onchange = ev => {
+        const f = ev.target.files && ev.target.files[0];
+        if (!f) return;
+        const rd = new FileReader();
+        rd.onload = () => {
+          uploadedB64 = String(rd.result || "");
+          document.getElementById("uploadLabel").textContent = `Выбрано: ${f.name}`;
+        };
+        rd.readAsDataURL(f);
+      };
+
+      document.getElementById("generateBtn").onclick = async () => {
+        const stage = document.getElementById("outputStage");
+        stage.innerHTML = '<div style="color:var(--accent-cyan);">Выполняется генерация в GlobalAI Studio...</div>';
+        try {
+          const resp = await fetch(`${apiBase}/api/globalai/generate`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              studio: activeStudio,
+              model_id: activeModel,
+              prompt: document.getElementById("promptInput").value,
+              voice_name: document.getElementById("voiceSelect").value,
+              image_base64: uploadedB64,
+            }),
+          });
+          const res = await resp.json();
+          if (!resp.ok) {
+            stage.innerHTML = `<div style="color:var(--warn);">${esc(res.detail || "Ошибка")}</div>`;
+            return;
+          }
+          let media = "";
+          const fn = (res.file_name || "").toLowerCase();
+          if (res.file_url) {
+            if (fn.endsWith(".jpg") || fn.endsWith(".png")) media = `<img src="${esc(res.file_url)}" alt="Result"/><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать фото</a>`;
+            else if (fn.endsWith(".wav")) media = `<audio controls src="${esc(res.file_url)}"></audio><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать WAV</a>`;
+            else media = `<a class="pill ok" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать документ ${esc(fn)}</a>`;
+          }
+          stage.innerHTML = `
+            <div class="mono">${esc(res.engine_used)} · ${res.byok_used ? "BYOK (0 cr)" : `-${res.credits_charged} cr`}</div>
+            ${media}
+            ${res.text_output ? `<div class="text-out">${esc(res.text_output)}</div>` : ""}
+          `;
+          await refreshCatalog();
+        } catch (err) {
+          stage.innerHTML = `<div style="color:var(--err);">${esc(err.message || err)}</div>`;
+        }
+      };
+
+      document.getElementById("runPipeBtn").onclick = async () => {
+        const st = document.getElementById("pipeStage");
+        st.innerHTML = '<div style="color:var(--accent-cyan);">Запускаем цепочку Reels + Обложка + Музыка...</div>';
+        const resp = await fetch(`${apiBase}/api/globalai/pipeline`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ pipeline_id: "reels_factory", topic: document.getElementById("pipeTopic").value }),
+        });
+        const r = await resp.json();
+        if (!resp.ok) { st.innerHTML = `<div style="color:var(--warn);">${esc(r.detail || "Ошибка")}</div>`; return; }
+        st.innerHTML = `
+          <div class="mono">Конвейер готов (${r.byok_used ? "BYOK 0 cr" : `-${r.credits_charged} cr`})</div>
+          ${r.image_url ? `<img src="${esc(r.image_url)}" alt="Cover"/>` : ""}
+          ${r.audio_url ? `<audio controls src="${esc(r.audio_url)}"></audio>` : ""}
+          <div class="text-out">${esc(r.script_text)}</div>
+        `;
+        await refreshCatalog();
+      };
+
+      document.getElementById("registerBtn").onclick = async () => {
+        const resp = await fetch(`${apiBase}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("authEmail").value,
+            name: document.getElementById("authName").value,
+            referral_code: document.getElementById("authRef").value,
+            byok_gemini_key: document.getElementById("byokInput").value,
+          }),
+        });
+        const d = await resp.json();
+        if (!resp.ok) { alert(d.detail || "Ошибка регистрации"); return; }
+        token = d.token;
+        localStorage.setItem("globalai_jwt", token);
+        await refreshCatalog();
+      };
+
+      document.getElementById("saveByokBtn").onclick = async () => {
+        const resp = await fetch(`${apiBase}/api/auth/byok`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ byok_gemini_key: document.getElementById("byokInput").value }),
+        });
+        const d = await resp.json();
+        if (!resp.ok) { alert(d.detail || "Сначала войдите по Email"); return; }
+        await refreshCatalog();
+      };
+
+      refreshCatalog();
+    })();
+  </script>
+</body>
+</html>
