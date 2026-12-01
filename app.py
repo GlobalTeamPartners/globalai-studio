@@ -581,14 +581,54 @@ def _stitch_reference_canvas(raw_images: List[bytes]) -> bytes:
     return buf.getvalue()
 
 
+def _pollinations_flux_url(en_prompt: str, w: int, h: int, seed: Optional[int] = None) -> str:
+    gw = max(512, min(1024, (int(w) // 64) * 64))
+    gh = max(512, min(1024, (int(h) // 64) * 64))
+    enc = urllib.parse.quote((en_prompt or "photorealistic editorial visual").replace("\n", " ").strip()[:300], safe="")
+    sd = seed if seed is not None else secrets.randbelow(99999999)
+    return f"https://image.pollinations.ai/prompt/{enc}?width={gw}&height={gh}&seed={sd}&nologo=true&model=flux"
+
+
+def _fetch_pollinations_flux(en_prompt: str, out_path: Path, w: int, h: int) -> Tuple[bool, str, str]:
+    """Fetch a real FLUX AI image via Pollinations Classic API (with smart short-wait retry on 402)."""
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    url = _pollinations_flux_url(en_prompt, w, h)
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "image/jpeg,image/png,image/*;q=0.9,*/*;q=0.5"})
+            with urllib.request.urlopen(req, timeout=32) as r:
+                raw = r.read()
+                ct = str(r.headers.get("Content-Type") or "").lower()
+            if "image/" in ct and len(raw) > 5000 and _save_image_bytes_as_jpg(raw, out_path):
+                return True, "GlobalAI · FLUX Classic", url
+            return False, "pollinations_non_image", url
+        except urllib.error.HTTPError as he:
+            eb = ""
+            try:
+                eb = he.read().decode("utf-8", "ignore")[:220]
+            except Exception:
+                pass
+            if he.code == 402 and attempt == 0:
+                m = re.search(r"Retry after\s+(\d+)s", eb, re.I)
+                wait_s = int(m.group(1)) if m else 99
+                if 0 < wait_s <= 12:
+                    time.sleep(wait_s + 1)
+                    url = _pollinations_flux_url(en_prompt, w, h)
+                    continue
+            return False, f"pollinations_http_{he.code}", url
+        except Exception as exc:
+            return False, f"pollinations_{str(exc)[:60]}", url
+    return False, "pollinations_busy", url
+
+
 def _generate_real_t2i(en_prompt: str, out_path: Path, w: int, h: int, api_key: str, model_id: str) -> Tuple[bool, str]:
-    # 1. Native Gemini Image (instant when BYOK/server key has image quota)
+    # 1. Native Gemini Image (instant when BYOK/server key has image quota; fast fail on free 429)
     if api_key:
         payload = json.dumps({
             "contents": [{"parts": [{"text": f"High-resolution studio photography, crisp details: {en_prompt[:700]}"}]}],
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }).encode("utf-8")
-        for gm in ("gemini-3.1-flash-lite-image", "gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-2.5-flash-image"):
+        for gm in ("gemini-3.1-flash-lite-image", "gemini-3.1-flash-image"):
             try:
                 req = urllib.request.Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent?key={api_key}",
@@ -596,7 +636,7 @@ def _generate_real_t2i(en_prompt: str, out_path: Path, w: int, h: int, api_key: 
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=22) as r:
+                with urllib.request.urlopen(req, timeout=14) as r:
                     obj = json.loads(r.read().decode("utf-8"))
                 for cand in (obj.get("candidates") or []):
                     for pt in ((cand.get("content") or {}).get("parts") or []):
@@ -608,38 +648,27 @@ def _generate_real_t2i(en_prompt: str, out_path: Path, w: int, h: int, api_key: 
             except Exception:
                 continue
 
-    # 2. Live Black Forest Labs FLUX.1-schnell & Stability SD 3.5 Large Turbo & FLUX.1-merged
+    # 2. Fast Real AI FLUX Classic (5-6s, zero ZeroGPU queue!)
     gw = max(512, min(1024, (w // 64) * 64))
     gh = max(512, min(1024, (h // 64) * 64))
+    ok_p, eng_p, _ = _fetch_pollinations_flux(en_prompt, out_path, gw, gh)
+    if ok_p:
+        return True, eng_p
+
+    # 3. Live Black Forest Labs FLUX.1-schnell / Z-Image-Turbo / Stability SD 3.5 Large Turbo
     providers = [
         ("FLUX.1-schnell (Black Forest Labs)", "https://black-forest-labs-flux-1-schnell.hf.space", "/infer", [en_prompt[:600], 0, True, gw, gh, 4]),
+        ("Z-Image-Turbo", "https://mrfakename-z-image-turbo.hf.space", "/generate_image", [en_prompt[:600], gh, gw, 8, 0, True]),
         ("SD 3.5 Large Turbo (Stability AI)", "https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space", "/infer", [en_prompt[:600], "blurry, watermark, low quality, text", 0, True, gw, gh, 0.0, 4]),
-        ("FLUX.1-merged (MultiModal)", "https://multimodalart-flux-1-merged.hf.space", "/infer", [en_prompt[:600], 0, True, gw, gh, 3.5, 8]),
     ]
     if model_id == "flux-cinema-pro":
-        providers = [providers[0], providers[2], providers[1]]
+        providers = [providers[0], providers[1], providers[2]]
     for label, base_u, ep, dlist in providers:
-        ok, raw, _ = _gradio_generate_image_bytes(base_u, ep, dlist, timeout=45)
+        ok, raw, _ = _gradio_generate_image_bytes(base_u, ep, dlist, timeout=26)
         if ok and _save_image_bytes_as_jpg(raw, out_path):
             return True, f"GlobalAI · {label}"
 
-    # 3. Pollinations fallback (turbo -> flux)
-    for pm in ("turbo", "flux"):
-        try:
-            enc = urllib.parse.quote(en_prompt[:320])
-            seed = secrets.randbelow(99999999)
-            req = urllib.request.Request(
-                f"https://image.pollinations.ai/prompt/{enc}?width={gw}&height={gh}&seed={seed}&nologo=true&model={pm}",
-                headers={"User-Agent": "Mozilla/5.0 GlobalAI-Studio/2.0"},
-            )
-            with urllib.request.urlopen(req, timeout=18) as r:
-                raw = r.read()
-            if len(raw) > 5000 and _save_image_bytes_as_jpg(raw, out_path):
-                return True, f"GlobalAI · Pollinations ({pm})"
-        except Exception:
-            continue
-
-    return False, "all_image_providers_busy"
+    return False, eng_p or "all_image_providers_busy"
 
 
 def _generate_or_upscale_image(
@@ -710,37 +739,51 @@ def _generate_or_upscale_image(
                 except Exception:
                     continue
 
-        # 2. Live FLUX.1-Kontext-Dev image-conditioned editing (single or side-by-side multi-ref board!)
-        try:
-            k_base = "https://black-forest-labs-flux-1-kontext-dev.hf.space"
-            board_bytes = _stitch_reference_canvas(raw_images)
-            up_path = _gradio_upload_bytes(k_base, board_bytes, "ref_board.jpg")
-            if up_path:
-                fd = {
-                    "path": up_path,
-                    "url": f"{k_base}/gradio_api/file={up_path}",
-                    "orig_name": "ref_board.jpg",
-                    "mime_type": "image/jpeg",
-                    "meta": {"_type": "gradio.FileData"},
-                }
-                k_prompt = (
-                    f"{en_prompt}. Combine the subject from the left image with the outfit, accessories, and styling from the right image(s) into ONE single seamless full-body photograph, removing any split screen."
-                    if len(raw_images) > 1
-                    else en_prompt
-                )
-                ok_k, raw_k, _ = _gradio_generate_image_bytes(k_base, "/infer", [fd, k_prompt[:650], 0, True, 2.5, 16], timeout=60)
-                if ok_k and _save_image_bytes_as_jpg(raw_k, out_path):
-                    return {
-                        "ok": True,
-                        "file_name": out_name,
-                        "text_output": ru_analysis,
-                        "engine_used": f"GlobalAI FLUX.1-Kontext ({len(raw_images)} фото)",
-                        "duration_sec": round(time.time() - t0, 2),
+        # 2. Live FLUX.1-Kontext-Dev & Qwen-Image-Edit image-conditioned editing (single or side-by-side multi-ref board!)
+        board_bytes = _stitch_reference_canvas(raw_images)
+        k_prompt = (
+            f"{en_prompt}. Combine the subject from the left image with the outfit, accessories, and styling from the right image(s) into ONE single seamless full-body photograph, removing any split screen."
+            if len(raw_images) > 1
+            else en_prompt
+        )
+        for sp_label, sp_base, sp_ep, sp_builder in (
+            (
+                "FLUX.1-Kontext",
+                "https://black-forest-labs-flux-1-kontext-dev.hf.space",
+                "/infer",
+                lambda fd: [fd, k_prompt[:650], 0, True, 2.5, 16],
+            ),
+            (
+                "Qwen-Image-Edit",
+                "https://qwen-qwen-image-edit.hf.space",
+                "/infer",
+                lambda fd: [fd, k_prompt[:650], 0, True, 4.0, 20, True],
+            ),
+        ):
+            try:
+                up_path = _gradio_upload_bytes(sp_base, board_bytes, "ref_board.jpg")
+                if up_path:
+                    fd = {
+                        "path": up_path,
+                        "url": f"{sp_base}/gradio_api/file={up_path}",
+                        "orig_name": "ref_board.jpg",
+                        "mime_type": "image/jpeg",
+                        "meta": {"_type": "gradio.FileData"},
                     }
-        except Exception:
-            pass
+                    ok_k, raw_k, _ = _gradio_generate_image_bytes(sp_base, sp_ep, sp_builder(fd), timeout=34)
+                    if ok_k and _save_image_bytes_as_jpg(raw_k, out_path):
+                        return {
+                            "ok": True,
+                            "file_name": out_name,
+                            "text_output": ru_analysis,
+                            "engine_used": f"GlobalAI {sp_label} ({len(raw_images)} фото)",
+                            "used_fallback_card": False,
+                            "duration_sec": round(time.time() - t0, 2),
+                        }
+            except Exception:
+                continue
 
-        # 3. Vision-guided FLUX.1-schnell / SD 3.5 Turbo fallback when Kontext is busy
+        # 3. Vision-guided FLUX Classic / FLUX.1-schnell / SD 3.5 Turbo fallback when image-edit Spaces are busy
         ok_t, eng_t = _generate_real_t2i(en_prompt, out_path, w, h, api_key, model_id)
         if ok_t:
             return {
@@ -748,22 +791,30 @@ def _generate_or_upscale_image(
                 "file_name": out_name,
                 "text_output": (ru_analysis + "\n\n" if ru_analysis else "") + f"English prompt: {en_prompt}",
                 "engine_used": f"{eng_t} (Vision {len(raw_images)} фото)",
+                "used_fallback_card": False,
                 "duration_sec": round(time.time() - t0, 2),
             }
+        # Save ru_analysis + en_prompt for emergency client fallback below
+        fallback_ru = ru_analysis
+        fallback_en = en_prompt
+        eng_real = eng_t
+    else:
+        # C. Text-to-Image generation (0 uploaded photos)
+        en_prompt = _translate_prompt_to_english(prompt, api_key)
+        ok_real, eng_real = _generate_real_t2i(en_prompt, out_path, w, h, api_key, model_id)
+        if ok_real:
+            return {
+                "ok": True,
+                "file_name": out_name,
+                "text_output": f"Prompt: {en_prompt}",
+                "engine_used": eng_real,
+                "used_fallback_card": False,
+                "duration_sec": round(time.time() - t0, 2),
+            }
+        fallback_ru = ""
+        fallback_en = en_prompt
 
-    # C. Text-to-Image generation (0 uploaded photos)
-    en_prompt = _translate_prompt_to_english(prompt, api_key)
-    ok_real, eng_real = _generate_real_t2i(en_prompt, out_path, w, h, api_key, model_id)
-    if ok_real:
-        return {
-            "ok": True,
-            "file_name": out_name,
-            "text_output": f"Prompt: {en_prompt}",
-            "engine_used": eng_real,
-            "duration_sec": round(time.time() - t0, 2),
-        }
-
-    # D. Emergency concept card ONLY when every external GPU & API is offline
+    # D. Emergency concept card + zero-IP-block browser FLUX URL when cloud egress IP hits rate limit
     im = Image.new("RGB", (w, h), (10, 14, 24))
     dr = ImageDraw.Draw(im)
     for y in range(h):
@@ -775,14 +826,18 @@ def _generate_or_upscale_image(
         if os.path.isfile(fp):
             f_main = ImageFont.truetype(fp, 30)
             break
-    dr.text((48, int(h * 0.60)), "GLOBALAI STUDIO // GPU RETRY CARD", fill=(125, 225, 255), font=f_main)
+    dr.text((48, int(h * 0.60)), "GLOBALAI STUDIO // DIRECT FLUX MODE", fill=(125, 225, 255), font=f_main)
     dr.text((48, int(h * 0.66)), (prompt or "GlobalAI Creative")[:42], fill=(242, 246, 255), font=f_main)
     im.save(out_path, quality=94)
+    client_url = _pollinations_flux_url(fallback_en, w, h)
     return {
         "ok": True,
         "file_name": out_name,
-        "text_output": "Все бесплатные GPU-воркеры сейчас заняты — повторите запрос через 10 секунд или привяжите BYOK ключ Google AI Studio.",
-        "engine_used": f"GlobalAI Fallback Card ({eng_real})",
+        "client_image_url": client_url,
+        "en_prompt": fallback_en,
+        "used_fallback_card": True,
+        "text_output": (fallback_ru + "\n\n" if fallback_ru else "") + f"Prompt: {fallback_en}",
+        "engine_used": f"GlobalAI · Direct Browser FLUX ({eng_real})",
         "duration_sec": round(time.time() - t0, 2),
     }
 
@@ -838,6 +893,80 @@ def _render_video_slide_png(title: str, subtitle: str, idx: int, target_w: int, 
     im.save(out_png, format="PNG")
 
 
+def _encode_slideshow_mp4(
+    ffmpeg: str,
+    frame_pngs: List[Path],
+    wav_path: str,
+    total_dur: float,
+    vw: int,
+    vh: int,
+    out_mp4: Path,
+) -> bool:
+    """Low-RAM H.264/AAC MP4 encoder tuned for Render 512MB instances (-threads 1, ultrafast, Ken Burns + safe fallback)."""
+    if not ffmpeg or not frame_pngs:
+        return False
+    frames = list(frame_pngs[:4])
+    if len(frames) == 1:
+        frames.append(frames[0])
+    seg_dur = max(2.4, min(5.5, float(total_dur) / float(len(frames))))
+    fps = 18 if os.name != "nt" else 24
+    seg_frames = max(36, int(seg_dur * fps))
+
+    # Pass 1: Smooth Ken Burns zoompan (strictly 1 thread + ultrafast -> low peak RAM)
+    cmd = [ffmpeg, "-y", "-threads", "1"]
+    for fp in frames:
+        cmd += ["-loop", "1", "-t", f"{seg_dur:.2f}", "-i", str(fp)]
+    has_audio = bool(wav_path and os.path.isfile(wav_path))
+    if has_audio:
+        cmd += ["-i", wav_path]
+    f_parts = []
+    for idx in range(len(frames)):
+        zoom_expr = "min(zoom+0.0011,1.10)" if idx % 2 == 0 else "if(eq(on,1),1.10,max(zoom-0.0011,1.0))"
+        f_parts.append(
+            f"[{idx}:v]scale={vw}:{vh}:force_original_aspect_ratio=decrease,"
+            f"pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+            f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={seg_frames}:s={vw}x{vh}:fps={fps},"
+            f"format=yuv420p[v{idx}]"
+        )
+    concat_in = "".join(f"[v{i}]" for i in range(len(frames)))
+    f_parts.append(f"{concat_in}concat=n={len(frames)}:v=1:a=0[vout]")
+    cmd += ["-filter_complex", ";".join(f_parts), "-map", "[vout]"]
+    if has_audio:
+        cmd += ["-map", f"{len(frames)}:a", "-c:a", "aac", "-b:a", "128k", "-shortest"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "24", "-threads", "1", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+        if proc.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 12000:
+            return True
+    except Exception:
+        pass
+
+    # Pass 2: Ultra-low-RAM concat fallback (guaranteed < 30MB RAM)
+    try:
+        list_file = frames[0].parent / "concat_list.txt"
+        lines = []
+        for fp in frames:
+            safe_p = str(fp).replace("\\", "/").replace("'", "'\\''")
+            lines.append(f"file '{safe_p}'\nduration {seg_dur:.2f}\n")
+        last_p = str(frames[-1]).replace("\\", "/").replace("'", "'\\''")
+        lines.append(f"file '{last_p}'\n")
+        list_file.write_text("".join(lines), encoding="utf-8")
+        cmd2 = [ffmpeg, "-y", "-threads", "1", "-f", "concat", "-safe", "0", "-i", str(list_file)]
+        if has_audio:
+            cmd2 += ["-i", wav_path]
+        cmd2 += [
+            "-vf", f"scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+            "-r", "15", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-threads", "1", "-pix_fmt", "yuv420p",
+        ]
+        if has_audio:
+            cmd2 += ["-c:a", "aac", "-b:a", "128k", "-shortest"]
+        cmd2 += ["-movflags", "+faststart", str(out_mp4)]
+        proc2 = subprocess.run(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        return proc2.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 12000
+    except Exception:
+        return False
+
+
 def _generate_mp4_video(
     prompt: str,
     model_id: str,
@@ -847,23 +976,24 @@ def _generate_mp4_video(
     images_b64: Optional[List[str]] = None,
     aspect: str = "9:16",
 ) -> Dict[str, Any]:
-    """Generate a REAL playable H.264/AAC MP4 video (from 1..4 photos or AI-generated scenes) + studio voiceover/music."""
+    """Generate a REAL playable H.264/AAC MP4 video (from 1..4 photos or AI-generated scene) + studio voiceover/music."""
     t0 = time.time()
     raw_images = _decode_b64_images(b64_img, images_b64)
     low = f"{aspect} {prompt}".lower()
+    is_linux = (os.name != "nt")
     if "16:9" in low or "youtube" in low or "горизонт" in low:
-        vw, vh = 1280, 720
+        vw, vh = (960, 540) if is_linux else (1280, 720)
     elif "1:1" in low:
-        vw, vh = 720, 720
+        vw, vh = (640, 640) if is_linux else (720, 720)
     else:
-        vw, vh = 720, 1280
+        vw, vh = (540, 960) if is_linux else (720, 1280)
 
-    # 1. Storyboard + voiceover via Gemini
+    # 1. Storyboard + voiceover via Gemini (strict=False + safe regex extraction so raw JSON never leaks!)
     plan_prompt = (
-        f"Составь короткий сценарий видео ({prompt[:400]}). Верни ТОЛЬКО JSON:\n"
-        '{"voiceover": "Естественная дикторская озвучка на 1-2 коротких предложения (18-28 слов) на языке запроса без эмодзи", '
-        '"storyboard": "Краткий сценарий 3 сцен (Hook / Value / CTA)", '
-        '"scene_prompts_en": ["Photorealistic English scene 1 prompt", "Photorealistic English scene 2 prompt"], '
+        f"Составь короткий сценарий видео ({prompt[:400]}). Верни ТОЛЬКО однострочный валидный JSON без переносов внутри строк:\n"
+        '{"voiceover": "Естественная дикторская озвучка 1-2 коротких предложения (18-28 слов) на языке запроса без эмодзи", '
+        '"storyboard": "Сцена 1 (0-3с Hook): ... | Сцена 2 (3-7с Контент): ... | Сцена 3 (7-10с CTA): ...", '
+        '"scene_prompts_en": ["Photorealistic English scene 1 prompt"], '
         '"slides": [{"title": "Заголовок 1", "sub": "Подзаголовок 1"}, {"title": "Заголовок 2", "sub": "Подзаголовок 2"}]}'
     )
     ok_v, txt_v, eng_v = _call_gemini_text(plan_prompt, "gemini-argon-fast", api_key)
@@ -871,19 +1001,29 @@ def _generate_mp4_video(
     storyboard = f"🎬 Сценарий GlobalAI Reels\nТема: {prompt}\n0-3с Hook · 3-7с Контент · 7-10с CTA"
     scene_prompts = [_translate_prompt_to_english(prompt, api_key)]
     slides = [{"title": prompt[:42] or "GlobalAI Studio", "sub": "AI Video Production"}, {"title": "Запуск в 1 клик", "sub": "GlobalAI Reels · Shorts"}]
-    if ok_v:
-        m = re.search(r"\{[\s\S]*\}", txt_v)
+    if ok_v and txt_v:
+        cleaned_v = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt_v.strip(), flags=re.I)
+        m = re.search(r"\{[\s\S]*\}", cleaned_v)
+        parsed_ok = False
         if m:
             try:
-                p_obj = json.loads(m.group(0))
+                p_obj = json.loads(m.group(0), strict=False)
                 voiceover = str(p_obj.get("voiceover") or voiceover)[:320]
-                storyboard = str(p_obj.get("storyboard") or storyboard)
+                storyboard = str(p_obj.get("storyboard") or storyboard).replace(" | ", "\n")
                 if isinstance(p_obj.get("scene_prompts_en"), list) and p_obj["scene_prompts_en"]:
                     scene_prompts = [str(x) for x in p_obj["scene_prompts_en"][:2] if str(x).strip()]
                 if isinstance(p_obj.get("slides"), list) and p_obj["slides"]:
                     slides = p_obj["slides"][:3]
+                parsed_ok = True
             except Exception:
-                storyboard = txt_v
+                pass
+        if not parsed_ok:
+            mv = re.search(r'"voiceover"\s*:\s*"([^"]{8,320})"', cleaned_v)
+            ms = re.search(r'"storyboard"\s*:\s*"([^"]{8,800})"', cleaned_v)
+            if mv:
+                voiceover = mv.group(1).replace("\\n", " ").strip()
+            if ms:
+                storyboard = ms.group(1).replace("\\n", "\n").replace(" | ", "\n").strip()
 
     # 2. Studio audio (real Gemini TTS WAV, fallback to Music Synth WAV)
     aud_res = _call_gemini_tts_wav(voiceover, voice_name, api_key)
@@ -891,14 +1031,14 @@ def _generate_mp4_video(
         aud_res = _synthesize_music_wav(prompt, 8)
     wav_path = aud_res.get("file_path") or ""
     aud_dur = float(aud_res.get("audio_duration_sec") or 7.5)
-    total_dur = max(6.0, min(16.0, aud_dur + 0.8))
+    total_dur = max(6.0, min(14.0, aud_dur + 0.6))
 
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
         return {
             "ok": True,
             "file_name": aud_res.get("file_name") or "",
-            "text_output": storyboard,
+            "text_output": f"{storyboard}\n\n🎙️ Озвучка: {voiceover}",
             "engine_used": f"GlobalAI Video Director ({eng_v if ok_v else 'Storyboard'} · Audio Only)",
             "duration_sec": round(time.time() - t0, 2),
         }
@@ -916,60 +1056,32 @@ def _generate_mp4_video(
                 if _fit_photo_to_frame(rb, vw, vh, fp):
                     frame_pngs.append(fp)
         else:
-            # Generate 2 real AI scene frames via FLUX.1-schnell / SD3.5 when text-to-video
-            for idx, sp in enumerate(scene_prompts[:2], 1):
-                tmp_jpg = td_p / f"ai_scene_{idx}.jpg"
-                ok_s, eng_s = _generate_real_t2i(sp, tmp_jpg, vw, vh, api_key, "flux-cinema-pro")
-                if ok_s and tmp_jpg.is_file():
-                    fp = td_p / f"scene_{idx}.png"
-                    if _fit_photo_to_frame(tmp_jpg.read_bytes(), vw, vh, fp):
-                        frame_pngs.append(fp)
-                        scene_engine = eng_s
+            # Generate 1 real AI scene + 1 crisp editorial CTA slide (fast + respects free-tier rate limits!)
+            tmp_jpg = td_p / "ai_scene_1.jpg"
+            ok_s, eng_s = _generate_real_t2i(scene_prompts[0], tmp_jpg, vw, vh, api_key, "flux-cinema-pro")
+            if ok_s and tmp_jpg.is_file():
+                fp = td_p / "scene_1.png"
+                if _fit_photo_to_frame(tmp_jpg.read_bytes(), vw, vh, fp):
+                    frame_pngs.append(fp)
+                    scene_engine = eng_s
+                sl_last = slides[-1] if slides else {"title": "GlobalAI Studio", "sub": "Запуск в 1 клик"}
+                fp2 = td_p / "scene_2.png"
+                _render_video_slide_png(str(sl_last.get("title") or prompt[:36]), str(sl_last.get("sub") or "GlobalAI Studio"), 2, vw, vh, fp2)
+                frame_pngs.append(fp2)
         if not frame_pngs:
             for idx, sl in enumerate(slides[:3], 1):
                 fp = td_p / f"slide_{idx}.png"
                 _render_video_slide_png(str(sl.get("title") or prompt[:36]), str(sl.get("sub") or "GlobalAI Studio"), idx, vw, vh, fp)
                 frame_pngs.append(fp)
-        if len(frame_pngs) == 1:
-            frame_pngs.append(frame_pngs[0])
 
-        seg_dur = max(2.6, total_dur / float(len(frame_pngs)))
-        fps = 24
-        seg_frames = max(48, int(seg_dur * fps))
-        cmd = [ffmpeg, "-y"]
-        for fp in frame_pngs:
-            cmd += ["-loop", "1", "-t", f"{seg_dur:.2f}", "-i", str(fp)]
-        if wav_path and os.path.isfile(wav_path):
-            cmd += ["-i", wav_path]
-
-        f_parts = []
-        for idx in range(len(frame_pngs)):
-            zoom_expr = "min(zoom+0.0012,1.12)" if idx % 2 == 0 else "if(eq(on,1),1.12,max(zoom-0.0012,1.0))"
-            f_parts.append(
-                f"[{idx}:v]scale={vw}:{vh}:force_original_aspect_ratio=decrease,"
-                f"pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={seg_frames}:s={vw}x{vh}:fps={fps},"
-                f"format=yuv420p[v{idx}]"
-            )
-        concat_in = "".join(f"[v{i}]" for i in range(len(frame_pngs)))
-        f_parts.append(f"{concat_in}concat=n={len(frame_pngs)}:v=1:a=0[vout]")
-        cmd += ["-filter_complex", ";".join(f_parts), "-map", "[vout]"]
-        if wav_path and os.path.isfile(wav_path):
-            cmd += ["-map", f"{len(frame_pngs)}:a", "-c:a", "aac", "-b:a", "128k", "-shortest"]
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)]
-
-        try:
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=65)
-            if proc.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 15000:
-                return {
-                    "ok": True,
-                    "file_name": out_name,
-                    "text_output": f"{storyboard}\n\n🎙️ Озвучка: {voiceover}",
-                    "engine_used": f"GlobalAI Cinema MP4 ({model_id} · {scene_engine} + {aud_res.get('engine_used', 'Audio')})",
-                    "duration_sec": round(time.time() - t0, 2),
-                }
-        except Exception:
-            pass
+        if _encode_slideshow_mp4(ffmpeg, frame_pngs, wav_path, total_dur, vw, vh, out_mp4):
+            return {
+                "ok": True,
+                "file_name": out_name,
+                "text_output": f"{storyboard}\n\n🎙️ Озвучка: {voiceover}",
+                "engine_used": f"GlobalAI Cinema MP4 ({model_id} · {scene_engine} + {aud_res.get('engine_used', 'Audio')})",
+                "duration_sec": round(time.time() - t0, 2),
+            }
 
     return {
         "ok": True,
@@ -1047,26 +1159,26 @@ class PipelineReq(BaseModel):
     images_base64: List[str] = []
 
 
-app = FastAPI(title="GlobalAI Studio", version="2.0.0")
+app = FastAPI(title="GlobalAI Studio", version="2.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
-@app.get("/health")
-@app.get("/api/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "service": "GlobalAI Studio (Render Edition)",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "google_oauth_client_configured": bool(GOOGLE_CLIENT_ID),
         "server_gemini_configured": bool(SERVER_GEMINI_KEY),
         "ffmpeg_ready": bool(_find_ffmpeg()),
-        "image_backends": ["gemini-image", "flux-1-schnell", "sd-3.5-turbo", "flux-1-kontext"],
+        "image_backends": ["gemini-image", "flux-classic", "flux-1-schnell", "z-image-turbo", "sd-3.5-turbo", "flux-1-kontext", "qwen-image-edit"],
         "ts": _utc_now(),
     }
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def index_page() -> HTMLResponse:
     html_p = APP_DIR / "static" / "index.html"
     if not html_p.is_file():
@@ -1329,7 +1441,7 @@ def run_generate(req: GenerateReq, authorization: Optional[str] = Header(default
 
 @app.post("/api/globalai/pipeline")
 def run_multi_step_pipeline(req: PipelineReq, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    """Advantage over Syntx: 1-click chained creative + voice + soundtrack/PDF pipeline."""
+    """Advantage over Syntx: fast 1-click chained creative + cover + soundtrack + low-RAM Reels MP4 pipeline."""
     email = _verify_token(authorization)
     topic = (req.topic or "").strip() or "Запуск премиального AI-клуба и реферальной программы GlobalAI"
     conn = _db()
@@ -1343,15 +1455,36 @@ def run_multi_step_pipeline(req: PipelineReq, authorization: Optional[str] = Hea
         mus = _synthesize_music_wav("cinematic warm lofi", 8)
         img = _generate_or_upscale_image(topic, "flux-cinema-pro", api_key, "", req.images_base64, req.aspect or "9:16")
         vid_url = ""
-        if img.get("file_name") and (MEDIA_DIR / img["file_name"]).is_file() and _find_ffmpeg():
+        ffmpeg = _find_ffmpeg()
+        if ffmpeg:
             try:
-                v_res = _generate_mp4_video(
-                    topic, "veo-3.1-studio", api_key, "Kore", "",
-                    [base64.b64encode((MEDIA_DIR / img["file_name"]).read_bytes()).decode("ascii")] + list(req.images_base64[:3]),
-                    req.aspect or "9:16",
-                )
-                if v_res.get("file_name") and str(v_res["file_name"]).endswith(".mp4"):
-                    vid_url = f"/api/globalai/file/{v_res['file_name']}"
+                is_linux = (os.name != "nt")
+                vw, vh = (540, 960) if is_linux else (720, 1280)
+                if "16:9" in (req.aspect or ""):
+                    vw, vh = (960, 540) if is_linux else (1280, 720)
+                out_vid_name = f"globalai_pipe_{int(time.time())}_{secrets.token_hex(3)}.mp4"
+                out_vid_path = MEDIA_DIR / out_vid_name
+                with tempfile.TemporaryDirectory() as td:
+                    td_p = Path(td)
+                    frames: List[Path] = []
+                    # Reuse already-generated cover + uploaded images (ZERO redundant AI calls!)
+                    if img.get("file_name") and (MEDIA_DIR / img["file_name"]).is_file() and not img.get("used_fallback_card"):
+                        fp0 = td_p / "pipe_0.png"
+                        if _fit_photo_to_frame((MEDIA_DIR / img["file_name"]).read_bytes(), vw, vh, fp0):
+                            frames.append(fp0)
+                    for idx, rb in enumerate(_decode_b64_images("", req.images_base64)[:2], 1):
+                        fpi = td_p / f"pipe_u{idx}.png"
+                        if _fit_photo_to_frame(rb, vw, vh, fpi):
+                            frames.append(fpi)
+                    fp_cta = td_p / "pipe_cta.png"
+                    _render_video_slide_png(topic[:40], "GlobalAI Studio · Reels 1-клик", 2, vw, vh, fp_cta)
+                    frames.append(fp_cta)
+                    if len(frames) == 1:
+                        fp_h = td_p / "pipe_hook.png"
+                        _render_video_slide_png("GlobalAI Reels", topic[:55], 1, vw, vh, fp_h)
+                        frames.insert(0, fp_h)
+                    if _encode_slideshow_mp4(ffmpeg, frames, mus.get("file_path") or "", 8.0, vw, vh, out_vid_path):
+                        vid_url = f"/api/globalai/file/{out_vid_name}"
             except Exception:
                 pass
         ref_rel = _maybe_release_referral_reward(conn, email)
@@ -1366,6 +1499,9 @@ def run_multi_step_pipeline(req: PipelineReq, authorization: Optional[str] = Hea
         "topic": topic,
         "script_text": script_txt if ok_s else f"Оффер GlobalAI для «{topic}»:\n• Хук 0–3с: покажите результат до/после.\n• Промпт для обложки и саундтрек WAV собраны ниже.",
         "image_url": f"/api/globalai/file/{img['file_name']}" if img.get("file_name") else "",
+        "client_image_url": img.get("client_image_url") or "",
+        "used_fallback_card": bool(img.get("used_fallback_card")),
+        "image_engine": img.get("engine_used") or "",
         "audio_url": f"/api/globalai/file/{mus['file_name']}" if mus.get("file_name") else "",
         "video_url": vid_url,
         "credits_charged": cost_c,
