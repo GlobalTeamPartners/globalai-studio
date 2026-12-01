@@ -689,7 +689,9 @@
           }
           let media = "";
           const fn = (res.file_name || "").toLowerCase();
-          if (res.file_url) {
+          if (res.used_fallback_card && res.client_image_url) {
+            media = `<img id="genResImg" src="${esc(res.client_image_url)}" alt="AI Result" onerror="this.onerror=null;this.src='${esc(res.file_url || "")}';"/><a class="pill ok" href="${esc(res.client_image_url)}" target="_blank" rel="noopener">Открыть / Скачать AI фото</a>`;
+          } else if (res.file_url) {
             if (fn.endsWith(".jpg") || fn.endsWith(".png") || fn.endsWith(".webp")) media = `<img src="${esc(res.file_url)}" alt="Result"/><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать фото</a>`;
             else if (fn.endsWith(".mp4")) media = `<video controls playsinline src="${esc(res.file_url)}"></video><a class="pill ok" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать видео MP4</a>`;
             else if (fn.endsWith(".wav") || fn.endsWith(".mp3")) media = `<audio controls src="${esc(res.file_url)}"></audio><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать WAV</a>`;
@@ -716,10 +718,11 @@
         });
         const r = await resp.json();
         if (!resp.ok) { st.innerHTML = `<div style="color:var(--warn);">${esc(r.detail || "Ошибка")}</div>`; return; }
+        const coverSrc = (r.used_fallback_card && r.client_image_url) ? r.client_image_url : (r.image_url || "");
         st.innerHTML = `
           <div class="mono">Конвейер готов (${r.byok_used ? "BYOK 0 cr" : `-${r.credits_charged} cr`})</div>
           ${r.video_url ? `<video controls playsinline src="${esc(r.video_url)}"></video><a class="pill ok" href="${esc(r.video_url)}" download>Скачать Reels MP4</a>` : ""}
-          ${r.image_url ? `<img src="${esc(r.image_url)}" alt="Cover"/>` : ""}
+          ${coverSrc ? `<img src="${esc(coverSrc)}" alt="Cover" onerror="this.onerror=null;this.src='${esc(r.image_url || "")}';"/>` : ""}
           ${r.audio_url ? `<audio controls src="${esc(r.audio_url)}"></audio>` : ""}
           <div class="text-out">${esc(r.script_text)}</div>
         `;
