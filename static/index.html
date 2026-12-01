@@ -327,19 +327,35 @@
               <label for="promptInput">Промпт / Текст для озвучки / Задача</label>
               <textarea id="promptInput" placeholder="Опишите визуал, музыку, текст диктора или тему документа..."></textarea>
 
-              <label for="voiceSelect">Голос TTS (для аудио-студии)</label>
-              <select id="voiceSelect">
-                <option value="Kore">Kore — уверенный нейтральный</option>
-                <option value="Aoede">Aoede — мягкий женский</option>
-                <option value="Puck">Puck — динамичный Reels</option>
-                <option value="Charon">Charon — глубокий дикторский</option>
-              </select>
-
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
-                <span id="uploadLabel" style="font-size:13px;color:var(--text-muted);">Фото для Edit / 4x Апскейла (опц.)</span>
-                <input type="file" id="imgUpload" accept="image/*" style="display:none" />
-                <button type="button" class="btn-secondary" id="pickImgBtn">Загрузить фото</button>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;">
+                <div>
+                  <label for="voiceSelect">Голос TTS (аудио / видео)</label>
+                  <select id="voiceSelect">
+                    <option value="Kore">Kore — уверенный нейтральный</option>
+                    <option value="Aoede">Aoede — мягкий женский</option>
+                    <option value="Puck">Puck — динамичный Reels</option>
+                    <option value="Charon">Charon — глубокий дикторский</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="aspectSelect">Формат кадра</label>
+                  <select id="aspectSelect">
+                    <option value="1:1">1:1 — Квадрат / Пост</option>
+                    <option value="9:16">9:16 — Reels / Shorts</option>
+                    <option value="16:9">16:9 — YouTube / Баннер</option>
+                  </select>
+                </div>
               </div>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+                <span id="uploadLabel" style="font-size:13px;color:var(--text-muted);">Фото для Edit / Видео / 4x Апскейла (до 4 фото, опц.)</span>
+                <input type="file" id="imgUpload" accept="image/*" multiple style="display:none" />
+                <div style="display:flex;gap:8px;">
+                  <button type="button" class="btn-secondary" id="pickImgBtn">Загрузить 1–4 фото</button>
+                  <button type="button" class="btn-secondary" id="clearImgBtn" style="display:none;">Очистить</button>
+                </div>
+              </div>
+              <div id="uploadThumbs" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"></div>
 
               <button type="button" class="btn-primary" id="generateBtn">Запустить GlobalAI</button>
             </div>
@@ -611,21 +627,47 @@
         }
       }
 
+      let uploadedImgs = [];
+      function renderThumbs() {
+        const box = document.getElementById("uploadThumbs");
+        const clr = document.getElementById("clearImgBtn");
+        const lbl = document.getElementById("uploadLabel");
+        if (!uploadedImgs.length) {
+          box.innerHTML = "";
+          clr.style.display = "none";
+          lbl.textContent = "Фото для Edit / Видео / 4x Апскейла (до 4 фото, опц.)";
+          return;
+        }
+        clr.style.display = "inline-block";
+        lbl.textContent = `Загружено фото: ${uploadedImgs.length} из 4 (можно совмещать для фото или видео)`;
+        box.innerHTML = uploadedImgs.map((src, i) => `<img src="${src}" alt="Фото ${i + 1}" style="width:54px;height:54px;object-fit:cover;border-radius:8px;border:1px solid var(--border-focus);"/>`).join("");
+      }
+
       document.getElementById("pickImgBtn").onclick = () => document.getElementById("imgUpload").click();
-      document.getElementById("imgUpload").onchange = ev => {
-        const f = ev.target.files && ev.target.files[0];
-        if (!f) return;
-        const rd = new FileReader();
-        rd.onload = () => {
-          uploadedB64 = String(rd.result || "");
-          document.getElementById("uploadLabel").textContent = `Выбрано: ${f.name}`;
-        };
-        rd.readAsDataURL(f);
+      document.getElementById("clearImgBtn").onclick = () => {
+        uploadedImgs = [];
+        uploadedB64 = "";
+        document.getElementById("imgUpload").value = "";
+        renderThumbs();
+      };
+      document.getElementById("imgUpload").onchange = async ev => {
+        const files = Array.from(ev.target.files || []).slice(0, 4);
+        if (!files.length) return;
+        const readOne = f => new Promise(resolve => {
+          const rd = new FileReader();
+          rd.onload = () => resolve(String(rd.result || ""));
+          rd.onerror = () => resolve("");
+          rd.readAsDataURL(f);
+        });
+        const results = (await Promise.all(files.map(readOne))).filter(Boolean);
+        uploadedImgs = uploadedImgs.concat(results).slice(0, 4);
+        uploadedB64 = uploadedImgs[0] || "";
+        renderThumbs();
       };
 
       document.getElementById("generateBtn").onclick = async () => {
         const stage = document.getElementById("outputStage");
-        stage.innerHTML = '<div style="color:var(--accent-cyan);">Выполняется генерация в GlobalAI Studio...</div>';
+        stage.innerHTML = '<div style="color:var(--accent-cyan);">Выполняется генерация в GlobalAI Studio (AI GPU / TTS / MP4)...</div>';
         try {
           const resp = await fetch(`${apiBase}/api/globalai/generate`, {
             method: "POST",
@@ -635,7 +677,9 @@
               model_id: activeModel,
               prompt: document.getElementById("promptInput").value,
               voice_name: document.getElementById("voiceSelect").value,
-              image_base64: uploadedB64,
+              aspect: document.getElementById("aspectSelect").value,
+              image_base64: uploadedImgs[0] || uploadedB64,
+              images_base64: uploadedImgs,
             }),
           });
           const res = await resp.json();
@@ -646,8 +690,9 @@
           let media = "";
           const fn = (res.file_name || "").toLowerCase();
           if (res.file_url) {
-            if (fn.endsWith(".jpg") || fn.endsWith(".png")) media = `<img src="${esc(res.file_url)}" alt="Result"/><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать фото</a>`;
-            else if (fn.endsWith(".wav")) media = `<audio controls src="${esc(res.file_url)}"></audio><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать WAV</a>`;
+            if (fn.endsWith(".jpg") || fn.endsWith(".png") || fn.endsWith(".webp")) media = `<img src="${esc(res.file_url)}" alt="Result"/><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать фото</a>`;
+            else if (fn.endsWith(".mp4")) media = `<video controls playsinline src="${esc(res.file_url)}"></video><a class="pill ok" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать видео MP4</a>`;
+            else if (fn.endsWith(".wav") || fn.endsWith(".mp3")) media = `<audio controls src="${esc(res.file_url)}"></audio><a class="pill" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать WAV</a>`;
             else media = `<a class="pill ok" href="${esc(res.file_url)}" download="${esc(fn)}">Скачать документ ${esc(fn)}</a>`;
           }
           stage.innerHTML = `
@@ -663,16 +708,17 @@
 
       document.getElementById("runPipeBtn").onclick = async () => {
         const st = document.getElementById("pipeStage");
-        st.innerHTML = '<div style="color:var(--accent-cyan);">Запускаем цепочку Reels + Обложка + Музыка...</div>';
+        st.innerHTML = '<div style="color:var(--accent-cyan);">Запускаем цепочку Reels (Сценарий + Обложка AI + Музыка WAV + Видео MP4)...</div>';
         const resp = await fetch(`${apiBase}/api/globalai/pipeline`, {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({ pipeline_id: "reels_factory", topic: document.getElementById("pipeTopic").value }),
+          body: JSON.stringify({ pipeline_id: "reels_factory", topic: document.getElementById("pipeTopic").value, images_base64: uploadedImgs }),
         });
         const r = await resp.json();
         if (!resp.ok) { st.innerHTML = `<div style="color:var(--warn);">${esc(r.detail || "Ошибка")}</div>`; return; }
         st.innerHTML = `
           <div class="mono">Конвейер готов (${r.byok_used ? "BYOK 0 cr" : `-${r.credits_charged} cr`})</div>
+          ${r.video_url ? `<video controls playsinline src="${esc(r.video_url)}"></video><a class="pill ok" href="${esc(r.video_url)}" download>Скачать Reels MP4</a>` : ""}
           ${r.image_url ? `<img src="${esc(r.image_url)}" alt="Cover"/>` : ""}
           ${r.audio_url ? `<audio controls src="${esc(r.audio_url)}"></audio>` : ""}
           <div class="text-out">${esc(r.script_text)}</div>
